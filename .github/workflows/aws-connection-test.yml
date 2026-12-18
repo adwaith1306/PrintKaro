@@ -1,0 +1,32 @@
+name: AWS Connection Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  test-aws-connection:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          allowed-account-ids: "020651499896"
+          role-session-name: PrintKaroConnectionTest
+
+      - name: Verify AWS Identity
+        run: aws sts get-caller-identity
+
+      - name: Verify ECS Access
+        run: |
+          aws ecs describe-services \
+            --cluster printkaro-cluster \
+            --services printkaro-api-service printkaro-worker-service \
+            --query 'services[].{Name:serviceName,Status:status,Running:runningCount}' \
+            --output table

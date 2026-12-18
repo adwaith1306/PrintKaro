@@ -1,0 +1,13 @@
+{
+  "containerOverrides": [
+    {
+      "name": "upload-api",
+      "command": [
+        "python",
+        "-c",
+        "import os\nimport sys\nimport psycopg2\nfrom psycopg2 import sql\nconfig = {'host': os.environ['DB_HOST'], 'port': os.environ['DB_PORT'], 'user': os.environ['DB_USER'], 'password': os.environ['DB_PASSWORD'], 'sslmode': 'require', 'connect_timeout': 15}\ndb_name = os.environ['DB_NAME']\nconn = psycopg2.connect(dbname='postgres', **config)\nconn.autocommit = True\nwith conn.cursor() as cur:\n    cur.execute('SELECT 1 FROM pg_database WHERE datname = %s', (db_name,))\n    if not cur.fetchone():\n        cur.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(db_name)))\n        print('Database created')\n    else:\n        print('Database already exists')\nconn.close()\nconn = psycopg2.connect(dbname=db_name, **config)\nwith conn.cursor() as cur:\n    cur.execute(sys.argv[1])\n    cur.execute(\"SELECT to_regclass('public.uploads')\")\n    print('Table verified:', cur.fetchone()[0])\nconn.commit()\nconn.close()\nos.makedirs('/data/uploads', exist_ok=True)\nos.makedirs('/data/thumbs', exist_ok=True)\nprint('EFS directories created')\nprint('Initialization successful')",
+        "CREATE TABLE IF NOT EXISTS uploads (id UUID PRIMARY KEY, status VARCHAR(20) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','done')), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), completed_at TIMESTAMPTZ);"
+      ]
+    }
+  ]
+}

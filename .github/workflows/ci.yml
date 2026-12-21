@@ -57,7 +57,7 @@ jobs:
           tar -xzf trivy_0.77.0_Linux-64bit.tar.gz trivy
           ./trivy --version
 
-            - name: Generate vulnerability reports
+      - name: Generate vulnerability reports
         shell: bash
         run: |
           for image in upload-api:ci-test thumb-worker:ci-test; do
@@ -85,3 +85,5 @@ jobs:
           done
 
           exit "$status"
+
+

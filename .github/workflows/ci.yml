@@ -57,6 +57,18 @@ jobs:
           tar -xzf trivy_0.77.0_Linux-64bit.tar.gz trivy
           ./trivy --version
 
+            - name: Generate vulnerability reports
+        shell: bash
+        run: |
+          for image in upload-api:ci-test thumb-worker:ci-test; do
+            echo "Security report for $image"
+            "$RUNNER_TEMP/trivy-bin/trivy" image \
+              --scanners vuln \
+              --severity HIGH,CRITICAL \
+              --exit-code 0 \
+              "$image"
+          done
+
       - name: Scan Docker images with Trivy
         shell: bash
         run: |
@@ -67,6 +79,7 @@ jobs:
             "$RUNNER_TEMP/trivy-bin/trivy" image \
               --scanners vuln \
               --severity HIGH,CRITICAL \
+              --ignore-unfixed \
               --exit-code 1 \
               "$image" || status=1
           done

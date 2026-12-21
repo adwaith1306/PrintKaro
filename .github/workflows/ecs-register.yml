@@ -1,0 +1,111 @@
+name: PrintKaro ECS Task Registration
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: ECR image tag to register
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: printkaro-ecs-registration
+  cancel-in-progress: false
+
+jobs:
+  register-task-definitions:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      AWS_REGION: ap-south-1
+      ECS_CLUSTER: printkaro-cluster
+      ECR_REGISTRY: 020651499896.dkr.ecr.ap-south-1.amazonaws.com
+      IMAGE_TAG: ${{ inputs.image_tag }}
+
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          allowed-account-ids: "020651499896"
+          role-session-name: PrintKaroTaskRegistration
+
+      - name: Register new ECS task definitions
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+
+          [[ "$IMAGE_TAG" =~ ^[0-9a-f]{40}-[0-9]+-[0-9]+$ ]] || exit 1
+
+          WORK_DIR=$(mktemp -d)
+          trap 'rm -rf "$WORK_DIR"' EXIT
+
+          register_task() {
+            local service="$1"
+            local container="$2"
+            local repository="$3"
+
+            local digest
+            digest=$(aws ecr describe-images \
+              --repository-name "$repository" \
+              --image-ids "imageTag=$IMAGE_TAG" \
+              --query 'imageDetails[0].imageDigest' \
+              --output text)
+
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+
+            local image="$ECR_REGISTRY/$repository@$digest"
+
+            local current
+            current=$(aws ecs describe-services \
+              --cluster "$ECS_CLUSTER" \
+              --services "$service" \
+              --query 'services[0].taskDefinition' \
+              --output text)
+
+            aws ecs describe-task-definition \
+              --task-definition "$current" \
+              --query taskDefinition \
+              --output json > "$WORK_DIR/current.json"
+
+            jq -e --arg name "$container" --arg image "$image" '
+              if ([.containerDefinitions[] | select(.name == $name)] | length) != 1
+              then error("Expected exactly one matching container")
+              else .containerDefinitions |= map(
+                if .name == $name then .image = $image else . end
+              )
+              end
+              | del(
+                .taskDefinitionArn,
+                .revision,
+                .status,
+                .requiresAttributes,
+                .compatibilities,
+                .registeredAt,
+                .registeredBy,
+                .deregisteredAt
+              )
+            ' "$WORK_DIR/current.json" > "$WORK_DIR/new.json"
+
+            local new_task
+            new_task=$(aws ecs register-task-definition \
+              --cli-input-json "file://$WORK_DIR/new.json" \
+              --query 'taskDefinition.taskDefinitionArn' \
+              --output text)
+
+            echo "Previous task definition: $current"
+            echo "New task definition: $new_task"
+            echo "Container image: $image"
+          }
+
+          register_task printkaro-api-service upload-api upload-api
+          register_task printkaro-worker-service thumb-worker thumb-worker
+

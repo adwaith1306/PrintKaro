@@ -1,0 +1,134 @@
+name: PrintKaro ECS Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      security_reviewed:
+        description: Remaining security findings reviewed and approved for deployment
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: printkaro-ecs-registration
+  cancel-in-progress: false
+
+jobs:
+  deploy-ecs:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    timeout-minutes: 30
+
+    env:
+      AWS_REGION: ap-south-1
+      ECS_CLUSTER: printkaro-cluster
+      API_TASK: printkaro-upload-api:4
+      WORKER_TASK: printkaro-thumb-worker:5
+
+    steps:
+      - name: Verify deployment approval
+        env:
+          REVIEWED: ${{ inputs.security_reviewed }}
+        run: |
+          test "$REVIEWED" = "true"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          allowed-account-ids: "020651499896"
+          role-session-name: PrintKaroDeployment
+
+      - name: Verify current services
+        shell: bash
+        run: |
+          aws ecs wait services-stable \
+            --cluster "$ECS_CLUSTER" \
+            --services printkaro-api-service printkaro-worker-service
+
+      - name: Deploy Upload API
+        run: |
+          aws ecs update-service \
+            --cluster "$ECS_CLUSTER" \
+            --service printkaro-api-service \
+            --task-definition "$API_TASK" \
+            --query 'service.taskDefinition' \
+            --output text
+
+      - name: Wait for Upload API
+        run: |
+          aws ecs wait services-stable \
+            --cluster "$ECS_CLUSTER" \
+            --services printkaro-api-service
+
+          current=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services printkaro-api-service \
+            --query 'services[0].taskDefinition' \
+            --output text)
+
+          test "${current##*/}" = "$API_TASK"
+
+      - name: Verify API health
+        run: |
+          curl --fail --silent --show-error \
+            --retry 5 \
+            --max-time 15 \
+            http://printkaro-alb-1228055502.ap-south-1.elb.amazonaws.com/healthz
+
+      - name: Deploy Thumbnail Worker
+        shell: bash
+        run: |
+          service=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services printkaro-worker-service \
+            --query 'services[0]' \
+            --output json)
+
+          echo "$service" | jq -e '
+            .desiredCount == 1 and
+            .deploymentController.type == "ECS"
+          ' > /dev/null
+
+          config=$(echo "$service" | jq -c '
+            .deploymentConfiguration
+            | .minimumHealthyPercent = 0
+            | .maximumPercent = 100
+            | .deploymentCircuitBreaker.enable = true
+            | .deploymentCircuitBreaker.rollback = true
+          ')
+
+          aws ecs update-service \
+            --cluster "$ECS_CLUSTER" \
+            --service printkaro-worker-service \
+            --task-definition "$WORKER_TASK" \
+            --deployment-configuration "$config" \
+            --query 'service.taskDefinition' \
+            --output text
+
+      - name: Wait for Thumbnail Worker
+        run: |
+          aws ecs wait services-stable \
+            --cluster "$ECS_CLUSTER" \
+            --services printkaro-worker-service
+
+          current=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services printkaro-worker-service \
+            --query 'services[0].taskDefinition' \
+            --output text)
+
+          test "${current##*/}" = "$WORKER_TASK"
+
+      - name: Verify final deployment
+        run: |
+          aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services printkaro-api-service printkaro-worker-service \
+            --query 'services[].{Service:serviceName,TaskDefinition:taskDefinition,Desired:desiredCount,Running:runningCount,Status:status}' \
+            --output table
+

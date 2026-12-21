@@ -1,0 +1,41 @@
+name: PrintKaro CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+
+      - name: Build Upload API
+        run: |
+          docker build -t upload-api:ci-test ./printkaro/app/upload-api
+
+      - name: Run Upload API tests
+        run: |
+          docker run --rm upload-api:ci-test python -m pytest -q -p no:cacheprovider
+
+      - name: Build Thumbnail Worker
+        run: |
+          docker build -t thumb-worker:ci-test ./printkaro/app/thumb-worker
+
+      - name: Verify Docker images
+        run: |
+          docker images upload-api
+          docker images thumb-worker

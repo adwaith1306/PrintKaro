@@ -14,6 +14,8 @@ permissions:
 
 jobs:
   build-and-test:
+    outputs:
+      deploy_ok: ${{ steps.deployment_gate.outputs.approved }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -133,6 +135,8 @@ jobs:
           if-no-files-found: error
 
   publish-images:
+    outputs:
+      image_tag: ${{ steps.release_metadata.outputs.image_tag }}
     name: Push images to Amazon ECR
     needs: build-and-test
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
@@ -182,6 +186,10 @@ jobs:
           docker tag thumb-worker:ci-test "$ECR_REGISTRY/thumb-worker:$IMAGE_TAG"
           docker push "$ECR_REGISTRY/thumb-worker:$IMAGE_TAG"
 
+      - name: Set published image tag
+        id: release_metadata
+        run: echo "image_tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+
       - name: Display published image tags
         run: |
           echo "$ECR_REGISTRY/upload-api:$IMAGE_TAG"
@@ -191,4 +199,178 @@ jobs:
         if: always()
         run: docker logout "$ECR_REGISTRY"
 
+
+
+
+  auto-deploy:
+    name: Automatic ECS Deployment
+    needs: [build-and-test, publish-images]
+    if: github.ref == 'refs/heads/main' && needs.build-and-test.outputs.deploy_ok == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    concurrency:
+      group: printkaro-ecs-registration
+      cancel-in-progress: false
+
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      AWS_REGION: ap-south-1
+      ECS_CLUSTER: printkaro-cluster
+      ECR_REGISTRY: 020651499896.dkr.ecr.ap-south-1.amazonaws.com
+      IMAGE_TAG: ${{ needs.publish-images.outputs.image_tag }}
+
+    steps:
+      - name: Verify latest main commit
+        shell: bash
+        run: |
+          latest=$(git ls-remote https://github.com/adwaith1306/PrintKaro.git refs/heads/main | cut -f1)
+          test "$latest" = "$GITHUB_SHA"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          allowed-account-ids: "020651499896"
+          role-session-name: PrintKaroAutoDeployment
+
+      - name: Register and deploy ECS services
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+
+          [[ "$IMAGE_TAG" =~ ^[0-9a-f]{40}-[0-9]+-[0-9]+$ ]] || exit 1
+
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+
+          aws ecs wait services-stable \
+            --cluster "$ECS_CLUSTER" \
+            --services printkaro-api-service printkaro-worker-service
+
+          register_task() {
+            local service="$1"
+            local container="$2"
+            local repository="$3"
+
+            local digest
+            digest=$(aws ecr describe-images \
+              --repository-name "$repository" \
+              --image-ids "imageTag=$IMAGE_TAG" \
+              --query 'imageDetails[0].imageDigest' \
+              --output text)
+
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+
+            local current
+            current=$(aws ecs describe-services \
+              --cluster "$ECS_CLUSTER" \
+              --services "$service" \
+              --query 'services[0].taskDefinition' \
+              --output text)
+
+            aws ecs describe-task-definition \
+              --task-definition "$current" \
+              --query taskDefinition \
+              --output json > "$work/current.json"
+
+            jq -e --arg name "$container" \
+              --arg image "$ECR_REGISTRY/$repository@$digest" '
+              if ([.containerDefinitions[] | select(.name == $name)] | length) != 1
+              then error("Container mismatch")
+              else .containerDefinitions |= map(
+                if .name == $name then .image = $image else . end
+              )
+              end
+              | del(
+                .taskDefinitionArn,
+                .revision,
+                .status,
+                .requiresAttributes,
+                .compatibilities,
+                .registeredAt,
+                .registeredBy,
+                .deregisteredAt
+              )
+            ' "$work/current.json" > "$work/new.json"
+
+            aws ecs register-task-definition \
+              --cli-input-json "file://$work/new.json" \
+              --query 'taskDefinition.taskDefinitionArn' \
+              --output text
+          }
+
+          verify_deployment() {
+            local service="$1"
+            local expected="$2"
+
+            aws ecs wait services-stable \
+              --cluster "$ECS_CLUSTER" \
+              --services "$service"
+
+            local current
+            current=$(aws ecs describe-services \
+              --cluster "$ECS_CLUSTER" \
+              --services "$service" \
+              --query 'services[0].taskDefinition' \
+              --output text)
+
+            test "$current" = "$expected"
+          }
+
+          worker=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services printkaro-worker-service \
+            --query 'services[0]' \
+            --output json)
+
+          echo "$worker" | jq -e '
+            .desiredCount == 1 and
+            .deploymentController.type == "ECS"
+          ' > /dev/null
+
+          worker_config=$(echo "$worker" | jq -c '
+            .deploymentConfiguration
+            | .minimumHealthyPercent = 0
+            | .maximumPercent = 100
+            | .deploymentCircuitBreaker.enable = true
+            | .deploymentCircuitBreaker.rollback = true
+          ')
+
+          api_task=$(register_task printkaro-api-service upload-api upload-api)
+          worker_task=$(register_task printkaro-worker-service thumb-worker thumb-worker)
+
+          echo "New API revision: $api_task"
+          echo "New worker revision: $worker_task"
+
+          aws ecs update-service \
+            --cluster "$ECS_CLUSTER" \
+            --service printkaro-api-service \
+            --task-definition "$api_task" \
+            --query 'service.taskDefinition' \
+            --output text
+
+          verify_deployment printkaro-api-service "$api_task"
+
+          curl --fail --silent --show-error \
+            --retry 5 --max-time 15 \
+            http://printkaro-alb-1228055502.ap-south-1.elb.amazonaws.com/healthz
+
+          aws ecs update-service \
+            --cluster "$ECS_CLUSTER" \
+            --service printkaro-worker-service \
+            --task-definition "$worker_task" \
+            --availability-zone-rebalancing DISABLED \
+            --deployment-configuration "$worker_config" \
+            --query 'service.taskDefinition' \
+            --output text
+
+          verify_deployment printkaro-worker-service "$worker_task"
+
+          echo "PrintKaro ECS deployment successful"
 

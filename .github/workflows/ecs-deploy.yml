@@ -105,6 +105,7 @@ jobs:
           aws ecs update-service \
             --cluster "$ECS_CLUSTER" \
             --service printkaro-worker-service \
+            --availability-zone-rebalancing DISABLED \
             --task-definition "$WORKER_TASK" \
             --deployment-configuration "$config" \
             --query 'service.taskDefinition' \
@@ -131,4 +132,5 @@ jobs:
             --services printkaro-api-service printkaro-worker-service \
             --query 'services[].{Service:serviceName,TaskDefinition:taskDefinition,Desired:desiredCount,Running:runningCount,Status:status}' \
             --output table
+
 

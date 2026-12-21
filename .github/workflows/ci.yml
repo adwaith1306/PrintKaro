@@ -39,3 +39,36 @@ jobs:
         run: |
           docker images upload-api
           docker images thumb-worker
+
+      - name: Install Trivy
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/trivy-bin"
+          cd "$RUNNER_TEMP/trivy-bin"
+
+          curl -fsSL -O https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
+          curl -fsSL -O https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_checksums.txt
+
+          echo "8bae635124385ea8e63dfbf5308ea30df8de6326a01be38368360b67de65977a  trivy_0.77.0_checksums.txt" | sha256sum -c
+
+          grep -E ' [*]?trivy_0\.77\.0_Linux-64bit\.tar\.gz$' trivy_0.77.0_checksums.txt | sha256sum -c
+
+          tar -xzf trivy_0.77.0_Linux-64bit.tar.gz trivy
+          ./trivy --version
+
+      - name: Scan Docker images with Trivy
+        shell: bash
+        run: |
+          status=0
+
+          for image in upload-api:ci-test thumb-worker:ci-test; do
+            echo "Scanning $image"
+            "$RUNNER_TEMP/trivy-bin/trivy" image \
+              --scanners vuln \
+              --severity HIGH,CRITICAL \
+              --exit-code 1 \
+              "$image" || status=1
+          done
+
+          exit "$status"

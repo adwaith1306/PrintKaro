@@ -88,6 +88,23 @@ jobs:
 
 
 
+      - name: Automatic deployment security gate
+        id: deployment_gate
+        shell: bash
+        run: |
+          approved=true
+
+          for image in upload-api:ci-test thumb-worker:ci-test; do
+            "$RUNNER_TEMP/trivy-bin/trivy" image \
+              --scanners vuln \
+              --severity HIGH,CRITICAL \
+              --exit-code 1 \
+              "$image" || approved=false
+          done
+
+          echo "approved=$approved" >> "$GITHUB_OUTPUT"
+          echo "Automatic deployment approved: $approved"
+
       - name: Check images for secrets
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         shell: bash
@@ -173,4 +190,5 @@ jobs:
       - name: Logout from Amazon ECR
         if: always()
         run: docker logout "$ECR_REGISTRY"
+
 

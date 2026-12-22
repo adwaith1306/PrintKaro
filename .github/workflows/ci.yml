@@ -90,6 +90,28 @@ jobs:
 
 
 
+      - name: Scan Upload API with Docker Scout
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: docker/scout-action@b265cd48f8a1451d2680815b3e8dc4ed65ee16e7
+        with:
+          command: cves
+          image: local://upload-api:ci-test
+          only-severities: critical,high
+          exit-code: true
+          dockerhub-user: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Scan Thumbnail Worker with Docker Scout
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: docker/scout-action@b265cd48f8a1451d2680815b3e8dc4ed65ee16e7
+        with:
+          command: cves
+          image: local://thumb-worker:ci-test
+          only-severities: critical,high
+          exit-code: true
+          dockerhub-user: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-password: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - name: Automatic deployment security gate
         id: deployment_gate
         shell: bash
@@ -373,4 +395,5 @@ jobs:
           verify_deployment printkaro-worker-service "$worker_task"
 
           echo "PrintKaro ECS deployment successful"
+
 

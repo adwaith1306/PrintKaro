@@ -1,9 +1,6 @@
-FROM python:3.12-slim AS updated-base
+FROM python:3.12-alpine3.25 AS updated-base
 
-RUN apt-get update && \
-    apt-get upgrade -y && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
+RUN apk upgrade --no-cache
 
 FROM updated-base AS builder
 
@@ -13,22 +10,19 @@ COPY requirements.txt .
 
 RUN pip install --no-cache-dir \
     --no-compile \
+    --only-binary=:all: \
     --prefix=/install \
     -r requirements.txt
 
-FROM scratch AS runtime
+FROM updated-base AS runtime
 
-COPY --from=updated-base / /
-
-ENV PATH="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
-ENV LANG=C.UTF-8
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV DATA_DIR=/data
 ENV HOME=/home/appuser
 
-RUN groupadd -g 1000 appuser && \
-    useradd -u 1000 -g 1000 -m appuser
+RUN addgroup -g 1000 appuser && \
+    adduser -D -u 1000 -G appuser appuser
 
 COPY --from=builder /install /usr/local
 
@@ -42,6 +36,4 @@ RUN mkdir -p /data/uploads /data/thumbs && \
 USER 1000:1000
 
 EXPOSE 5000
-
 CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "2", "app:app"]
-
